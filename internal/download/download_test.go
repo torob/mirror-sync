@@ -166,6 +166,97 @@ func TestResolveExactPrimaryFailureClassification(t *testing.T) {
 	}
 }
 
+func TestEnsureSyncedSkipsMirrorInCooldownAfter429(t *testing.T) {
+	data := map[string][]byte{"pool/a.deb": []byte("package-a")}
+	var mirrorHits, primaryHits atomic.Int32
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mirrorHits.Add(1)
+		w.Header().Set("Retry-After", "3600")
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	}))
+	defer mirror.Close()
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		primaryHits.Add(1)
+		_, _ = w.Write([]byte("package-a"))
+	}))
+	defer primary.Close()
+
+	clients := []*httpx.Client{
+		testClient(t, mirror.URL, 10, 10),
+		testPrimaryClient(t, primary.URL, 10, 10),
+	}
+	root := t.TempDir()
+	staging := t.TempDir()
+	first := testExpected(data)
+	if _, err := EnsureSynced(context.Background(), root, staging, clients, first); err != nil {
+		t.Fatal(err)
+	}
+	second := []Expected{{RelPath: "pool/b.deb", Size: int64(len("package-a")), SHA256: first[0].SHA256}}
+	if _, err := EnsureSynced(context.Background(), root, staging, clients, second); err != nil {
+		t.Fatal(err)
+	}
+	if got := mirrorHits.Load(); got != 1 {
+		t.Fatalf("mirror hits = %d, want 1 (the mirror is skipped during cooldown)", got)
+	}
+	if got := primaryHits.Load(); got != 2 {
+		t.Fatalf("primary hits = %d, want 2", got)
+	}
+	for _, rel := range []string{"pool/a.deb", "pool/b.deb"} {
+		if got, err := os.ReadFile(filepath.Join(root, rel)); err != nil || string(got) != "package-a" {
+			t.Fatalf("published %s = %q, err %v", rel, got, err)
+		}
+	}
+}
+
+func TestResolveExactConfirmsMissingFromPrimaryWhileMirrorIsInCooldown(t *testing.T) {
+	var mirrorHits atomic.Int32
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mirrorHits.Add(1)
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	}))
+	defer mirror.Close()
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }))
+	defer primary.Close()
+
+	clients := []*httpx.Client{
+		testClient(t, mirror.URL, 10, 10),
+		testPrimaryClient(t, primary.URL, 10, 10),
+	}
+	for _, rel := range []string{"dists/noble-backports/Contents-amd64", "dists/noble-backports/Contents-arm64"} {
+		resolved, err := ResolveExact(context.Background(), "", t.TempDir(), nil, clients, []Expected{{RelPath: rel, Size: 1}})
+		if err != nil {
+			t.Fatalf("ResolveExact(%s) error = %v, want confirmed missing from the primary", rel, err)
+		}
+		if len(resolved) != 0 {
+			t.Fatalf("ResolveExact(%s) = %#v, want confirmed missing", rel, resolved)
+		}
+	}
+	if got := mirrorHits.Load(); got != 1 {
+		t.Fatalf("mirror hits = %d, want 1", got)
+	}
+}
+
+func TestResolveExactPrimary429IsFatalNotMissing(t *testing.T) {
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) }))
+	defer mirror.Close()
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "3600")
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	}))
+	defer primary.Close()
+
+	clients := []*httpx.Client{
+		testClient(t, mirror.URL, 10, 10),
+		testPrimaryClient(t, primary.URL, 10, 10),
+	}
+	for call := 1; call <= 2; call++ {
+		_, err := ResolveExact(context.Background(), "", t.TempDir(), nil, clients, []Expected{{RelPath: "dists/stable/index", Size: 1}})
+		if err == nil || !strings.Contains(err.Error(), "429 Too Many Requests") || strings.Contains(err.Error(), "cooling down") {
+			t.Fatalf("call %d error = %v, want a primary HTTP 429 error and no cooldown", call, err)
+		}
+	}
+}
+
 func TestResolveExactReusesOnlyExplicitlyReusablePublishedFile(t *testing.T) {
 	good := []byte("signed-content")
 	rel := "dists/stable/index.xz"
@@ -742,10 +833,20 @@ func BenchmarkPayloadExpectedIteration(b *testing.B) {
 
 func testClient(t *testing.T, url string, globalMax, sourceMax int) *httpx.Client {
 	t.Helper()
+	return testClientWithRole(t, config.SourceMirror, url, globalMax, sourceMax)
+}
+
+func testPrimaryClient(t *testing.T, url string, globalMax, sourceMax int) *httpx.Client {
+	t.Helper()
+	return testClientWithRole(t, config.SourcePrimary, url, globalMax, sourceMax)
+}
+
+func testClientWithRole(t *testing.T, role config.SourceRole, url string, globalMax, sourceMax int) *httpx.Client {
+	t.Helper()
 	cfg := &config.Config{Sync: config.Sync{Download: config.Download{
 		MaxInFlightRequests: globalMax,
 	}}}
-	src, err := cfg.Source("repo", config.RepoAPT, config.SourceMirror, 0, config.Source{
+	src, err := cfg.Source("repo", config.RepoAPT, role, 0, config.Source{
 		URL:                 url,
 		MaxConnections:      10,
 		MaxInFlightRequests: sourceMax,

@@ -140,6 +140,9 @@ type EffectiveSource struct {
 	DirectProxy         bool
 	MaxConnections      int
 	MaxInFlightRequests int
+	// PrimaryURL is true when URL is the repository primary_source URL. It is
+	// true for the primary source and for a mirror entry with the same URL.
+	PrimaryURL bool
 }
 
 func Load(path string) (*Config, error) {
@@ -537,6 +540,7 @@ func (c *Config) Source(repoName string, kind RepoKind, role SourceRole, index i
 	return EffectiveSource{
 		RepoName: repoName, RepoKind: kind, Role: role, Index: index, URL: strings.TrimRight(src.URL, "/"),
 		ProxyURL: proxyURL, DirectProxy: direct, MaxConnections: maxConns, MaxInFlightRequests: maxInFlight,
+		PrimaryURL: role == SourcePrimary,
 	}, nil
 }
 
@@ -554,6 +558,7 @@ func (c *Config) PayloadSources(repoName string, kind RepoKind, primary Source, 
 		}
 		if eff.URL == primaryEff.URL {
 			hasPrimaryURL = true
+			eff.PrimaryURL = true
 		}
 		out = append(out, eff)
 	}

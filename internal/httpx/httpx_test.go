@@ -130,7 +130,7 @@ func TestClientRetriesRetryable4xxFailures(t *testing.T) {
 	retryBackoff = func(int) time.Duration { return 0 }
 	defer func() { retryBackoff = oldBackoff }()
 
-	for _, status := range []int{http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests} {
+	for _, status := range []int{http.StatusRequestTimeout, http.StatusTooEarly} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			var hits atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

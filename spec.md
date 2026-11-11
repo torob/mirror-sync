@@ -277,6 +277,23 @@ apk:
 - `sync.download` configures outbound source downloads for one-shot and
   scheduled sync cycles.
 - `sync.download.retries`, when set, must be a non-negative integer.
+- When a `mirror_sources` host returns HTTP 429, `mirrorsync` does not retry the
+  request on that host. It tries the next source for that request and takes the
+  host out of rotation:
+  - If the response has a valid `Retry-After` header, as a number of seconds or
+    an HTTP date, the host stays out of rotation until that time.
+  - If the response has no valid `Retry-After` header, the host stays out of
+    rotation for 24 hours.
+  - A `Retry-After` value longer than 24 hours is limited to 24 hours.
+  - A later 429 response never shortens an active cooldown.
+  - `mirrorsync` does not send requests to a host that is out of rotation. The
+    host returns to rotation when its time passes.
+  - The cooldown applies to a host, not to one repository. All repositories in
+    the process share it. It is kept in memory and a restart clears it.
+- `primary_source` never goes out of rotation. A `mirror_sources` entry with the
+  same URL as `primary_source` is also exempt. HTTP 429 from the primary source
+  uses the normal download retry rules, and a primary source failure is never
+  treated as a missing file.
 - `sync.download.max_connections_per_source`, when set, is the default maximum
   number of established outbound connections used for each configured source.
 - Source-level `max_connections`, when set on `primary_source` or a
@@ -666,8 +683,9 @@ For each configured APT suite, component, and architecture, `mirrorsync` must:
 - Preserve upstream files under `dists/` unchanged in the published mirror.
 
 If a mirror source returns a missing, incomplete, or checksum-invalid payload,
-`mirrorsync` must reject that payload and try the next source. The sync fails
-only after all configured sources fail to provide a valid payload.
+or returns HTTP 429, `mirrorsync` must reject that payload and try the next
+source. The sync fails only after all configured sources fail to provide a
+valid payload.
 
 ## APK Repository Semantics
 
@@ -686,8 +704,9 @@ must:
 - Preserve upstream `APKINDEX.tar.gz` unchanged in the published mirror.
 
 If a mirror source returns a missing, incomplete, or checksum-invalid payload,
-`mirrorsync` must reject that payload and try the next source. The sync fails
-only after all configured sources fail to provide a valid payload.
+or returns HTTP 429, `mirrorsync` must reject that payload and try the next
+source. The sync fails only after all configured sources fail to provide a
+valid payload.
 
 ## Repository Execution Semantics
 

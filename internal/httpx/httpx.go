@@ -24,6 +24,7 @@ type Factory struct {
 	retries       int
 	globalLimiter *limit.Limiter
 	logger        *slog.Logger
+	cooldowns     *cooldowns
 }
 
 type Client struct {
@@ -33,6 +34,7 @@ type Client struct {
 	globalLimiter *limit.Limiter
 	retries       int
 	logger        *slog.Logger
+	cooldowns     *cooldowns
 }
 
 // StatusError reports a non-successful HTTP response. Callers may use IsStatus
@@ -64,10 +66,13 @@ func NewFactory(retries int, globalLimiter *limit.Limiter, loggers ...*slog.Logg
 	if len(loggers) > 0 && loggers[0] != nil {
 		logger = loggers[0]
 	}
-	return &Factory{clients: map[string]*Client{}, retries: retries, globalLimiter: globalLimiter, logger: logger}
+	return &Factory{clients: map[string]*Client{}, retries: retries, globalLimiter: globalLimiter, logger: logger, cooldowns: newCooldowns()}
 }
 
 func (f *Factory) Client(src config.EffectiveSource) (*Client, error) {
+	if src.PrimaryURL {
+		f.cooldowns.addPrimary(src.URL)
+	}
 	key := fmt.Sprintf("%s|%s|%t|%d|%d", src.URL, src.ProxyURL, src.DirectProxy, src.MaxConnections, src.MaxInFlightRequests)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -88,6 +93,7 @@ func (f *Factory) Client(src config.EffectiveSource) (*Client, error) {
 		globalLimiter: f.globalLimiter,
 		retries:       f.retries,
 		logger:        f.logger,
+		cooldowns:     f.cooldowns,
 	}
 	f.clients[key] = c
 	return c, nil
@@ -162,6 +168,9 @@ func (c *Client) Do(ctx context.Context, rel string, consume func(*http.Response
 	url := c.URL(rel)
 	var last error
 	for attempt := 0; attempt <= c.retries; attempt++ {
+		if err := c.checkCooldown(); err != nil {
+			return err
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
 			return err
@@ -172,6 +181,13 @@ func (c *Client) Do(ctx context.Context, rel string, consume func(*http.Response
 		}
 		releaseGlobal, err := c.globalLimiter.Acquire(ctx)
 		if err != nil {
+			releaseSource()
+			return err
+		}
+		// Another request can start a cooldown while this request waits for a
+		// limiter slot.
+		if err := c.checkCooldown(); err != nil {
+			releaseGlobal()
 			releaseSource()
 			return err
 		}
@@ -187,6 +203,9 @@ func (c *Client) Do(ctx context.Context, rel string, consume func(*http.Response
 				defer resp.Body.Close()
 				if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 					io.Copy(io.Discard, resp.Body)
+					if resp.StatusCode == http.StatusTooManyRequests {
+						c.startCooldown(rel, resp.Header.Get("Retry-After"))
+					}
 					return &StatusError{
 						RepoName: c.source.RepoName, SourceHost: c.Host(), Path: strings.TrimLeft(rel, "/"),
 						Status: resp.Status, StatusCode: resp.StatusCode,
@@ -200,7 +219,7 @@ func (c *Client) Do(ctx context.Context, rel string, consume func(*http.Response
 			last = err
 		}
 		if attempt < c.retries {
-			if !retryableHTTPError(last) {
+			if !c.retryable(last) {
 				return last
 			}
 			delay := retryBackoff(attempt + 1)
@@ -224,6 +243,59 @@ func (c *Client) Do(ctx context.Context, rel string, consume func(*http.Response
 		}
 	}
 	return last
+}
+
+// isPrimary reports whether this client uses the primary source URL. A primary
+// source never enters cooldown.
+func (c *Client) isPrimary() bool {
+	return c.cooldowns.isPrimary(c.source.URL)
+}
+
+func (c *Client) cooldownKey() string {
+	host := c.Host()
+	if host == "unknown" {
+		return normalizeSourceURL(c.source.URL)
+	}
+	return strings.ToLower(host)
+}
+
+// checkCooldown returns a CooldownError when this client is a mirror and its
+// host is in cooldown.
+func (c *Client) checkCooldown() error {
+	if c.isPrimary() {
+		return nil
+	}
+	until, ok := c.cooldowns.active(c.cooldownKey())
+	if !ok {
+		return nil
+	}
+	return &CooldownError{RepoName: c.source.RepoName, SourceHost: c.Host(), Until: until}
+}
+
+// startCooldown puts a mirror host in cooldown after an HTTP 429 response. The
+// primary source is not changed.
+func (c *Client) startCooldown(rel, retryAfter string) {
+	if c.isPrimary() {
+		return
+	}
+	d := cooldownDuration(retryAfter, c.cooldowns.now())
+	until := c.cooldowns.start(c.cooldownKey(), d)
+	c.logger.Warn("HTTP 429 from mirror; source cooling down",
+		"repository", c.source.RepoName,
+		"source_host", c.Host(),
+		"path", strings.TrimLeft(rel, "/"),
+		"retry_after", retryAfter,
+		"cooldown_until", until.UTC().Format(time.RFC3339),
+	)
+}
+
+// retryable reports whether Do repeats the request after err. A mirror that
+// returns HTTP 429 is not retried. The caller moves to the next source.
+func (c *Client) retryable(err error) bool {
+	if IsStatus(err, http.StatusTooManyRequests) && !c.isPrimary() {
+		return false
+	}
+	return retryableHTTPError(err)
 }
 
 func retryableHTTPError(err error) bool {

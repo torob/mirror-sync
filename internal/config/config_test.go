@@ -351,9 +351,10 @@ func TestPayloadSourcesOrdersMirrorsBeforePrimary(t *testing.T) {
 	}
 	wantRoles := []SourceRole{SourceMirror, SourceMirror, SourcePrimary}
 	wantIndexes := []int{0, 1, 0}
+	wantPrimaryURL := []bool{false, false, true}
 	for i := range sources {
-		if sources[i].URL != wantURLs[i] || sources[i].Role != wantRoles[i] || sources[i].Index != wantIndexes[i] {
-			t.Fatalf("source[%d] = url %q role %q index %d, want url %q role %q index %d", i, sources[i].URL, sources[i].Role, sources[i].Index, wantURLs[i], wantRoles[i], wantIndexes[i])
+		if sources[i].URL != wantURLs[i] || sources[i].Role != wantRoles[i] || sources[i].Index != wantIndexes[i] || sources[i].PrimaryURL != wantPrimaryURL[i] {
+			t.Fatalf("source[%d] = url %q role %q index %d primary_url %t, want url %q role %q index %d primary_url %t", i, sources[i].URL, sources[i].Role, sources[i].Index, sources[i].PrimaryURL, wantURLs[i], wantRoles[i], wantIndexes[i], wantPrimaryURL[i])
 		}
 	}
 }
@@ -364,7 +365,7 @@ func TestPayloadSourcesUsesPrimaryWhenMirrorsEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sources) != 1 || sources[0].URL != "https://primary.example/repo" || sources[0].Role != SourcePrimary {
+	if len(sources) != 1 || sources[0].URL != "https://primary.example/repo" || sources[0].Role != SourcePrimary || !sources[0].PrimaryURL {
 		t.Fatalf("sources = %+v, want primary only", sources)
 	}
 }
@@ -388,9 +389,13 @@ func TestPayloadSourcesSkipsPrimaryWithSameNormalizedMirrorURL(t *testing.T) {
 	if sources[0].URL != "https://mirror.example/repo" || sources[1].URL != "https://primary.example/repo" || sources[2].URL != "https://primary.example/repo" {
 		t.Fatalf("source URLs = %+v", sources)
 	}
+	wantPrimaryURL := []bool{false, true, true}
 	for i, src := range sources {
 		if src.Role != SourceMirror || src.Index != i {
 			t.Fatalf("source[%d] role/index = %q/%d, want mirror/%d", i, src.Role, src.Index, i)
+		}
+		if src.PrimaryURL != wantPrimaryURL[i] {
+			t.Fatalf("source[%d] primary_url = %t, want %t", i, src.PrimaryURL, wantPrimaryURL[i])
 		}
 	}
 }

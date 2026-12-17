@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/torob/mirror-sync/internal/config"
 	"github.com/torob/mirror-sync/internal/model"
 	"github.com/torob/mirror-sync/internal/publish"
 	"github.com/torob/mirror-sync/internal/safe"
@@ -107,8 +108,8 @@ func validateResolvedReleaseState(state resolvedReleaseState) error {
 	}
 	seen := map[string]bool{}
 	for _, record := range state.Releases {
-		if record.Suite == "" || strings.Contains(record.Suite, "/") {
-			return fmt.Errorf("invalid resolved Release suite %q", record.Suite)
+		if err := config.ValidateAPTSuiteName(record.Suite); err != nil {
+			return fmt.Errorf("invalid resolved Release suite %q: %w", record.Suite, err)
 		}
 		if len(record.Fingerprint) != 64 {
 			return fmt.Errorf("invalid resolved Release fingerprint for suite %s", record.Suite)
@@ -170,14 +171,15 @@ func upgradeResolvedReleaseStateV1(state resolvedReleaseState) resolvedReleaseSt
 }
 
 func resolvedRecords(state model.RepositoryState) []resolvedReleaseRecord {
+	suites := newSuiteMatcher(state.ReleaseFingerprints)
 	selectedBySuite := map[string][]string{}
 	for _, file := range state.SelectedFiles {
-		suite := suiteFromCanonical(file.Path)
+		suite := suites.suiteOf(file.Path)
 		selectedBySuite[suite] = append(selectedBySuite[suite], file.Path)
 	}
 	pathsBySuite := map[string][]string{}
 	for _, file := range state.Files {
-		suite := suiteFromCanonical(file.Path)
+		suite := suites.suiteOf(file.Path)
 		pathsBySuite[suite] = append(pathsBySuite[suite], file.Path)
 	}
 	records := make([]resolvedReleaseRecord, 0, len(state.ReleaseFingerprints))

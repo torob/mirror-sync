@@ -236,6 +236,14 @@ apk:
   paths during configuration validation.
 - Local APT keyring paths must exist and be readable before APT metadata is
   fetched.
+- An APT suite `name` is the path of the suite below `dists/`. It may have more
+  than one path part, such as `trixie/current` for `dists/trixie/current`.
+  Each part must be non-empty and must not be `.` or `..`, so a name cannot
+  start or end with `/`.
+- Suite names must be unique within an APT repository, and one suite must not
+  be inside another suite of the same repository. For example, `trixie` and
+  `trixie/current` cannot be configured together, because a path below
+  `dists/trixie/current/` would belong to both suites.
 - `mirror_sources` is optional and may be omitted or configured as an empty
   list.
 - Package payloads are downloaded from `mirror_sources` first, in declaration
@@ -905,6 +913,12 @@ For APK repositories, verification must confirm:
   rejected.
 - An APT repository can verify upstream metadata with a relative keyring path
   resolved from the configuration file directory.
+- An APT repository with nested suite names, such as `dists/trixie/current`
+  with only `Release` and `Release.gpg`, can be synced, synced again, verified,
+  and pruned. By-hash retention follows the `Acquire-By-Hash` value of each
+  nested suite.
+- Configuration validation rejects invalid, duplicate, and overlapping APT
+  suite names.
 - Configuration validation rejects duplicate publish paths after resolving
   them to absolute paths under `storage.published`.
 - A stale or incomplete local mirror source does not corrupt the published

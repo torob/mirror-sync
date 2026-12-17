@@ -285,9 +285,10 @@ func updateByHashHistory(history byHashHistory, state model.RepositoryState) byH
 	for _, current := range state.ByHashFiles {
 		currentCanonical[current.CanonicalPath] = true
 	}
+	suites := newSuiteMatcher(state.ByHashEnabled)
 	records := map[string]byHashHistoryRecord{}
 	for _, record := range history.Records {
-		if enabled, known := state.ByHashEnabled[suiteFromCanonical(record.CanonicalPath)]; known {
+		if enabled, known := state.ByHashEnabled[suites.suiteOf(record.CanonicalPath)]; known {
 			if !enabled || !currentCanonical[record.CanonicalPath] {
 				continue
 			}
@@ -333,10 +334,39 @@ func historyRecordKey(canonical, algorithm string) string {
 	return canonical + "\x00" + algorithm
 }
 
-func suiteFromCanonical(canonical string) string {
-	parts := strings.Split(canonical, "/")
-	if len(parts) >= 2 && parts[0] == "dists" {
-		return parts[1]
+// suiteMatcher finds the suite of a path below dists/. A suite name can have
+// more than one part, as in "trixie/current", so the first part of the path
+// is not always the suite.
+type suiteMatcher struct {
+	suites []string // The longest name first.
+}
+
+func newSuiteMatcher[V any](suites map[string]V) suiteMatcher {
+	names := make([]string, 0, len(suites))
+	for name := range suites {
+		names = append(names, name)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		if len(names[i]) != len(names[j]) {
+			return len(names[i]) > len(names[j])
+		}
+		return names[i] < names[j]
+	})
+	return suiteMatcher{suites: names}
+}
+
+// suiteOf returns the suite whose directory holds rel, for example
+// "trixie/current" for "dists/trixie/current/non-free/binary-amd64/Packages".
+// The longest matching suite wins. It returns "" when no suite matches.
+func (m suiteMatcher) suiteOf(rel string) string {
+	rest, ok := strings.CutPrefix(rel, "dists/")
+	if !ok {
+		return ""
+	}
+	for _, suite := range m.suites {
+		if len(rest) > len(suite) && rest[len(suite)] == '/' && strings.HasPrefix(rest, suite) {
+			return suite
+		}
 	}
 	return ""
 }

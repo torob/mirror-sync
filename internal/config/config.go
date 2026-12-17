@@ -370,6 +370,9 @@ func (c *Config) validate() error {
 		if len(repo.Architectures) == 0 || len(repo.Suites) == 0 {
 			return fmt.Errorf("apt repository %s requires architectures and suites", repo.Name)
 		}
+		if err := validateAPTSuites(repo.Suites); err != nil {
+			return fmt.Errorf("apt repository %s: %w", repo.Name, err)
+		}
 	}
 
 	apkNames := map[string]bool{}
@@ -407,6 +410,44 @@ func (c *Config) validate() error {
 		}
 		if len(repo.Architectures) == 0 || len(repo.Versions) == 0 {
 			return fmt.Errorf("apk repository %s requires architectures and versions", repo.Name)
+		}
+	}
+	return nil
+}
+
+// ValidateAPTSuiteName checks an APT suite name. The name is the path of the
+// suite below dists/, so it can have more than one part, as in
+// "trixie/current". Each part must be a normal path name.
+func ValidateAPTSuiteName(name string) error {
+	if name == "" {
+		return errors.New("suite name is empty")
+	}
+	for _, part := range strings.Split(name, "/") {
+		switch part {
+		case "":
+			return fmt.Errorf("suite name %q has an empty path part", name)
+		case ".", "..":
+			return fmt.Errorf("suite name %q has a %q path part", name, part)
+		}
+	}
+	return nil
+}
+
+// validateAPTSuites checks the suite names of one repository. Two suites must
+// not overlap: when one suite is inside the other, as "trixie" and
+// "trixie/current" are, a path below dists/ can belong to both suites.
+func validateAPTSuites(suites []APTSuite) error {
+	for i, suite := range suites {
+		if err := ValidateAPTSuiteName(suite.Name); err != nil {
+			return fmt.Errorf("suites[%d]: %w", i, err)
+		}
+		for _, other := range suites[:i] {
+			if other.Name == suite.Name {
+				return fmt.Errorf("duplicate suite %q", suite.Name)
+			}
+			if strings.HasPrefix(suite.Name, other.Name+"/") || strings.HasPrefix(other.Name, suite.Name+"/") {
+				return fmt.Errorf("suites %q and %q overlap: one is inside the other", other.Name, suite.Name)
+			}
 		}
 	}
 	return nil

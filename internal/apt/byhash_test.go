@@ -505,3 +505,49 @@ func existingByHashTestPaths(t *testing.T, root string) []string {
 	}
 	return out
 }
+
+func TestSuiteMatcherFindsNestedSuites(t *testing.T) {
+	suites := newSuiteMatcher(map[string]bool{"stable": true, "trixie/current": true, "a": true, "a/b": false})
+	for rel, want := range map[string]string{
+		"dists/stable/main/binary-amd64/Packages":                "stable",
+		"dists/trixie/current/non-free/binary-amd64/Packages.gz": "trixie/current",
+		"dists/trixie/current/Release":                           "trixie/current",
+		"dists/a/b/main/binary-amd64/Packages":                   "a/b",
+		"dists/a/main/binary-amd64/Packages":                     "a",
+		"dists/trixie/Release":                                   "",
+		"dists/trixie/current":                                   "",
+		"dists/stable-updates/main/binary-amd64/Packages":        "",
+		"pool/main/s/stable/stable_1_amd64.deb":                  "",
+		"stable/main/binary-amd64/Packages":                      "",
+	} {
+		if got := suites.suiteOf(rel); got != want {
+			t.Errorf("suiteOf(%q) = %q, want %q", rel, got, want)
+		}
+	}
+}
+
+func TestUpdateByHashHistoryUsesNestedSuiteSetting(t *testing.T) {
+	canonical := "dists/trixie/current/non-free/binary-amd64/Packages"
+	digest := strings.Repeat("1", 64)
+	destination, err := byHashDestination(canonical, "SHA256", digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := updateByHashHistory(emptyByHashHistory(), model.RepositoryState{
+		ByHashEnabled: map[string]bool{"trixie/current": true},
+		ByHashFiles: []model.ByHashFile{{
+			CanonicalPath: canonical, Path: destination, Algorithm: "SHA256", Digest: digest, Size: 1,
+		}},
+	})
+	if len(history.Records) != 1 {
+		t.Fatalf("history = %#v, want one record", history)
+	}
+	kept := updateByHashHistory(history, model.RepositoryState{ByHashEnabled: map[string]bool{"bookworm/current": false, "trixie/current-1": false}})
+	if len(kept.Records) != 1 {
+		t.Fatalf("history after other suites turned off by-hash = %#v, want the record kept", kept)
+	}
+	dropped := updateByHashHistory(history, model.RepositoryState{ByHashEnabled: map[string]bool{"trixie/current": false}})
+	if len(dropped.Records) != 0 {
+		t.Fatalf("history after trixie/current turned off by-hash = %#v, want no records", dropped)
+	}
+}

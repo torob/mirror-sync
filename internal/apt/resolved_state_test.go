@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/torob/mirror-sync/internal/config"
@@ -177,5 +178,71 @@ func TestMergeResolvedReleaseRecordsReplacesCurrentSelectionResult(t *testing.T)
 	)
 	if !reflect.DeepEqual(got.SelectedPaths, []string{path}) || len(got.ResolvedPaths) != 0 {
 		t.Fatalf("merged=%#v, want current selection recorded missing", got)
+	}
+}
+
+func TestResolvedRecordsGroupNestedSuites(t *testing.T) {
+	trixie := "1111111111111111111111111111111111111111111111111111111111111111"
+	bookworm := "2222222222222222222222222222222222222222222222222222222222222222"
+	trixiePackages := "dists/trixie/current/non-free/binary-amd64/Packages"
+	bookwormPackages := "dists/bookworm/current/non-free/binary-amd64/Packages"
+	records := resolvedRecords(model.RepositoryState{
+		ReleaseFingerprints: map[string]string{"trixie/current": trixie, "bookworm/current": bookworm},
+		SelectedFiles:       []model.RepositoryFile{{Path: trixiePackages}, {Path: bookwormPackages}},
+		Files:               []model.RepositoryFile{{Path: trixiePackages}},
+	})
+	want := []resolvedReleaseRecord{
+		{Suite: "bookworm/current", Fingerprint: bookworm, SelectedPaths: []string{bookwormPackages}, SelectionComplete: true},
+		{Suite: "trixie/current", Fingerprint: trixie, SelectedPaths: []string{trixiePackages}, ResolvedPaths: []string{trixiePackages}, SelectionComplete: true},
+	}
+	if !reflect.DeepEqual(records, want) {
+		t.Fatalf("records = %#v, want %#v", records, want)
+	}
+}
+
+func TestResolvedReleaseStateNestedSuiteNames(t *testing.T) {
+	staging := t.TempDir()
+	runner := &Runner{
+		Config: &config.Config{Storage: config.Storage{Staging: staging}},
+		Repo:   config.APTRepository{Name: "hpe-mcp"},
+	}
+	if err := os.MkdirAll(filepath.Dir(runner.resolvedReleaseStatePath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint := "3333333333333333333333333333333333333333333333333333333333333333"
+	packages := "dists/trixie/current/non-free/binary-amd64/Packages"
+	written := resolvedReleaseState{
+		Version: resolvedReleaseStateVersion,
+		Releases: []resolvedReleaseRecord{{
+			Suite: "trixie/current", Fingerprint: fingerprint,
+			SelectedPaths: []string{packages}, ResolvedPaths: []string{packages}, SelectionComplete: true,
+		}},
+	}
+	if err := runner.writeResolvedReleaseState(written); err != nil {
+		t.Fatalf("write state with nested suite: %v", err)
+	}
+	loaded, status, err := runner.loadResolvedReleaseState()
+	if err != nil || status != resolvedReleaseStateValid || !reflect.DeepEqual(loaded, written) {
+		t.Fatalf("loaded state = %#v, status %v, err %v, want %#v", loaded, status, err, written)
+	}
+
+	for _, suite := range []string{"", "/trixie", "trixie/", "trixie//current", "trixie/../current", ".."} {
+		err := validateResolvedReleaseState(resolvedReleaseState{
+			Version:  resolvedReleaseStateVersion,
+			Releases: []resolvedReleaseRecord{{Suite: suite, Fingerprint: fingerprint, SelectionComplete: true}},
+		})
+		if err == nil || !strings.Contains(err.Error(), "invalid resolved Release suite") {
+			t.Errorf("validate state with suite %q = %v, want invalid suite error", suite, err)
+		}
+	}
+	err = validateResolvedReleaseState(resolvedReleaseState{
+		Version: resolvedReleaseStateVersion,
+		Releases: []resolvedReleaseRecord{{
+			Suite: "trixie", Fingerprint: fingerprint,
+			SelectedPaths: []string{"dists/trixie-security/main/binary-amd64/Packages"}, SelectionComplete: true,
+		}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "invalid resolved Release path") {
+		t.Fatalf("validate state with path of another suite = %v, want invalid path error", err)
 	}
 }

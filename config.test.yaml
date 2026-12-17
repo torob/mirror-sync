@@ -30,6 +30,19 @@ apt:
         - name: noble
           components:
             - restricted
+    # HPE MCP has nested suite names (dists/trixie/current) and publishes
+    # only Release and Release.gpg. HPE key 2 signs trixie/current.
+    - name: hpe-mcp
+      publish_path: hpe/mcp
+      keyring: .e2e/hpe-keys/hpePublicKey2048_key2.pub
+      primary_source:
+        url: https://downloads.linux.hpe.com/SDR/repo/mcp/debian
+      architectures:
+        - amd64
+      suites:
+        - name: trixie/current
+          components:
+            - non-free
 
 apk:
   repositories:

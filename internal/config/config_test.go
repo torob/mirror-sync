@@ -575,3 +575,64 @@ apk:
           repositories: [main]
 `
 }
+
+func TestValidateAPTSuiteNames(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "key.gpg"), []byte("not parsed during config validation"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	configWithSuites := func(names ...string) *Config {
+		suites := make([]APTSuite, 0, len(names))
+		for _, name := range names {
+			suites = append(suites, APTSuite{Name: name, Components: []string{"main"}})
+		}
+		return &Config{
+			Version:   1,
+			ConfigDir: dir,
+			Storage:   Storage{Published: "repos", Staging: "staged"},
+			APT: APTSection{Repositories: []APTRepository{{
+				Name:          "hpe-mcp",
+				PublishPath:   "hpe/mcp",
+				Keyring:       "key.gpg",
+				PrimarySource: Source{URL: "https://example.com/debian"},
+				Architectures: []string{"amd64"},
+				Suites:        suites,
+			}}},
+		}
+	}
+
+	for _, names := range [][]string{
+		{"trixie"},
+		{"trixie/current"},
+		{"trixie/current", "bookworm/current"},
+		{"trixie", "trixie-security", "trixie-updates"},
+		{"trixie/current", "trixie/current-1"},
+		{"a/b/c"},
+	} {
+		if err := configWithSuites(names...).validate(); err != nil {
+			t.Errorf("validate suites %q: %v", names, err)
+		}
+	}
+
+	for _, tc := range []struct {
+		names []string
+		want  string
+	}{
+		{[]string{""}, "suite name is empty"},
+		{[]string{"/trixie"}, "empty path part"},
+		{[]string{"trixie/"}, "empty path part"},
+		{[]string{"trixie//current"}, "empty path part"},
+		{[]string{"."}, `"." path part`},
+		{[]string{".."}, `".." path part`},
+		{[]string{"trixie/./current"}, `"." path part`},
+		{[]string{"trixie/../current"}, `".." path part`},
+		{[]string{"trixie", "trixie"}, `duplicate suite "trixie"`},
+		{[]string{"trixie", "trixie/current"}, `suites "trixie" and "trixie/current" overlap`},
+		{[]string{"trixie/current/main", "trixie/current"}, `suites "trixie/current/main" and "trixie/current" overlap`},
+	} {
+		err := configWithSuites(tc.names...).validate()
+		if err == nil || !strings.Contains(err.Error(), "apt repository hpe-mcp") || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("validate suites %q = %v, want error with %q", tc.names, err, tc.want)
+		}
+	}
+}

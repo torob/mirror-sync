@@ -42,7 +42,7 @@ make build
 make test
 ```
 
-The project uses Go 1.26.4. The release binary is built statically with
+The project uses Go 1.27.5. The release binary is built statically with
 `CGO_ENABLED=0`.
 
 ## Docker

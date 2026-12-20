@@ -1,6 +1,6 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.29
 
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26.4-alpine AS build
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.27.5-alpine AS build
 
 WORKDIR /src
 

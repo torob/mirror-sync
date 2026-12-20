@@ -27,7 +27,7 @@ apt:
       architectures:
         - amd64
       suites:
-        - name: noble
+        - name: resolute
           components:
             - restricted
     # HPE MCP has nested suite names (dists/trixie/current) and publishes
@@ -56,6 +56,6 @@ apk:
       architectures:
         - x86_64
       versions:
-        - name: v3.22
+        - name: v3.25
           repositories:
             - main
